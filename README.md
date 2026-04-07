@@ -1,10 +1,6 @@
 # XPGAMES Regolith Filters
 
-This repository contains XPGAMES filters for [Regolith](https://github.com/Bedrock-OSS/regolith), the Bedrock add-on compiler.
-
-- 🔗 [Regolith repository](https://github.com/Bedrock-OSS/regolith)
-- 🔗 [Regolith documentation](https://bedrock-oss.github.io/regolith/)
-- 🔗 [XPGAMES filter library](https://github.com/XPGAMESLLC/regolith-library)
+This repository contains XPGAMES filters for [Regolith](https://regolith-docs.readthedocs.io/en/latest/), the Bedrock add-on compiler.
 
 ## What are Filters?
 
@@ -13,7 +9,7 @@ Filters are scripts that run during the compilation and packaging of your Minecr
 ## How does this Repository work?
 
 Each folder in this repository contains a single filter with its own `README.md` and `filter.json`.
-There is no wiki yet, so filter-specific usage notes live directly beside each filter.
+Filter-specific usage notes live directly beside each filter.
 
 ## Filters
 
