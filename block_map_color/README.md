@@ -48,3 +48,9 @@ Example:
 - plain file names like `command.b.json` match recursively by basename
 - prefix a file pattern with `$` to anchor it to the root of `BP/blocks` (for example `$command.b.json`)
 - `debugLog` defaults to `false`; set it to `true` for verbose per-file logging
+
+## Performance
+
+The filter processes blocks in parallel using a thread pool sized to `cpu_count - 1` (minimum 1), leaving one logical core free to avoid saturating the machine.
+
+A shared in-memory color cache maps each resolved texture path to its sampled hex color. If several blocks reference the same texture, the image is opened and sampled only once; all subsequent requests for that texture return the cached value immediately without any I/O. The cache is thread-safe and shared across all worker threads within a single filter run.

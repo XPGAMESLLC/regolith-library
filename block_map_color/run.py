@@ -4,11 +4,14 @@
 from __future__ import annotations
 
 import json
+import os
 import sys
+import threading
 from collections import Counter
+from concurrent.futures import ThreadPoolExecutor, as_completed
 from fnmatch import fnmatch
 from pathlib import Path
-from typing import Any
+from typing import Any, Callable
 
 import commentjson
 from PIL import Image
@@ -33,7 +36,8 @@ class Logger:
     def set_debug(self, enabled: bool) -> None:
         """Enable or disable verbose logging.
 
-        @param enabled When true, print detailed filter logs.
+        Args:
+            enabled: When true, print detailed filter logs.
         """
         self.debug_enabled = enabled
 
@@ -59,7 +63,8 @@ class Logger:
     def summary(self, message: str) -> None:
         """Print the final summary line without an extra log prefix.
 
-        @param message Final result message.
+        Args:
+            message: Final result message.
         """
         print(message)
 
@@ -67,10 +72,38 @@ class Logger:
 log = Logger()
 
 
+class ColorCache:
+    """Thread-safe in-memory cache mapping texture paths to sampled hex colors."""
+
+    def __init__(self) -> None:
+        self._cache: dict[Path, str] = {}
+        self._lock = threading.Lock()
+
+    def get_or_compute(self, key: Path, compute_fn: Callable[[], str]) -> str:
+        """Return a cached color or compute, cache, and return a new one.
+
+        Args:
+            key: Resolved texture file path used as the cache key.
+            compute_fn: Callable that opens the texture and returns a hex color.
+
+        Returns:
+            Cached or freshly computed hex color string.
+        """
+        cached = self._cache.get(key)
+        if cached is not None:
+            return cached
+        value = compute_fn()
+        with self._lock:
+            if key not in self._cache:
+                self._cache[key] = value
+        return value
+
+
 def get_regolith_directories() -> tuple[Path, Path]:
     """Return the Regolith working BP and RP directories.
 
-    @return Absolute BP and RP paths from the current Regolith working directory.
+    Returns:
+        Absolute BP and RP paths from the current Regolith working directory.
     """
     workspace_root = Path.cwd()
     return (
@@ -82,7 +115,8 @@ def get_regolith_directories() -> tuple[Path, Path]:
 def resolve_filter_data_path() -> Path:
     """Resolve the filter data file path.
 
-    @return First existing project-generated data file when present, otherwise the bundled template path.
+    Returns:
+        First existing project-generated data file when present, otherwise the bundled template path.
     """
     workspace_root = Path.cwd()
     candidate_paths: list[Path] = []
@@ -103,10 +137,15 @@ def resolve_filter_data_path() -> Path:
 def load_json(file_path: Path) -> dict[str, Any]:
     """Load a JSON-like file that may contain comments.
 
-    @param file_path Path to the JSON file.
-    @return Parsed JSON object.
-    @throws FileNotFoundError If the file does not exist.
-    @throws ValueError If the file content cannot be parsed.
+    Args:
+        file_path: Path to the JSON file.
+
+    Returns:
+        Parsed JSON object.
+
+    Raises:
+        FileNotFoundError: If the file does not exist.
+        ValueError: If the file content cannot be parsed.
     """
     with file_path.open("r", encoding="utf-8-sig") as file:
         return commentjson.loads(file.read())
@@ -115,8 +154,9 @@ def load_json(file_path: Path) -> dict[str, Any]:
 def save_json(file_path: Path, data: dict[str, Any]) -> None:
     """Persist JSON data back to disk.
 
-    @param file_path Destination file path.
-    @param data JSON payload to write.
+    Args:
+        file_path: Destination file path.
+        data: JSON payload to write.
     """
     log.status(f"Saving file to: {file_path}")
     with file_path.open("w", encoding="utf-8", newline="\n") as file:
@@ -128,8 +168,11 @@ def save_json(file_path: Path, data: dict[str, Any]) -> None:
 def get_block_id(block_data: dict[str, Any]) -> str:
     """Return the identifier for a block definition.
 
-    @param block_data Parsed block JSON.
-    @return Block identifier string.
+    Args:
+        block_data: Parsed block JSON.
+
+    Returns:
+        Block identifier string.
     """
     return block_data["minecraft:block"]["description"]["identifier"]
 
@@ -137,8 +180,11 @@ def get_block_id(block_data: dict[str, Any]) -> str:
 def normalize_pattern(path_value: str) -> str:
     """Normalize a file or directory pattern from the data file.
 
-    @param path_value Raw file or directory pattern.
-    @return Normalized, case-folded POSIX-like pattern.
+    Args:
+        path_value: Raw file or directory pattern.
+
+    Returns:
+        Normalized, case-folded POSIX-like pattern.
     """
     normalized_value = path_value.replace("\\", "/").strip()
     is_root_relative = normalized_value.startswith("$")
@@ -158,11 +204,16 @@ def normalize_pattern(path_value: str) -> str:
 def load_string_patterns(raw_value: Any, field_name: str, data_file_path: Path) -> set[str]:
     """Convert a JSON array of strings into a normalized pattern set.
 
-    @param raw_value Raw JSON field value.
-    @param field_name Field name used for validation errors.
-    @param data_file_path Path to the loaded data file.
-    @return Normalized include/exclude patterns.
-    @throws ValueError If the field is not an array of strings.
+    Args:
+        raw_value: Raw JSON field value.
+        field_name: Field name used for validation errors.
+        data_file_path: Path to the loaded data file.
+
+    Returns:
+        Normalized include/exclude patterns.
+
+    Raises:
+        ValueError: If the field is not an array of strings.
     """
     if raw_value is None:
         return set()
@@ -191,12 +242,17 @@ def load_boolean_setting(
 ) -> bool:
     """Load a boolean setting from the filter data file.
 
-    @param raw_value Raw JSON field value.
-    @param field_name Field name used for validation errors.
-    @param data_file_path Path to the loaded data file.
-    @param default Default value when the setting is missing.
-    @return Parsed boolean setting.
-    @throws ValueError If the field is present but not a boolean.
+    Args:
+        raw_value: Raw JSON field value.
+        field_name: Field name used for validation errors.
+        data_file_path: Path to the loaded data file.
+        default: Default value when the setting is missing.
+
+    Returns:
+        Parsed boolean setting.
+
+    Raises:
+        ValueError: If the field is present but not a boolean.
     """
     if raw_value is None:
         return default
@@ -210,7 +266,8 @@ def load_boolean_setting(
 def load_regolith_settings() -> dict[str, Any]:
     """Load settings passed to the filter by Regolith through `sys.argv`.
 
-    @return Settings object from `config.json`, or an empty mapping when unavailable.
+    Returns:
+        Settings object from `config.json`, or an empty mapping when unavailable.
     """
     if len(sys.argv) < 2:
         return {}
@@ -232,9 +289,14 @@ def load_filter_data(data_file_path: Path) -> dict[str, set[str] | bool]:
     `include` and `exclude` support both file patterns and directory-like globs
     relative to `BP/blocks`, such as `command.b.json` or `xp/dl/torch/*`.
 
-    @param data_file_path Path to the JSON data file.
-    @return Normalized filter rule sets and runtime options.
-    @throws ValueError If the data file structure is invalid.
+    Args:
+        data_file_path: Path to the JSON data file.
+
+    Returns:
+        Normalized filter rule sets and runtime options.
+
+    Raises:
+        ValueError: If the data file structure is invalid.
     """
     file_data: dict[str, Any] = {}
     if data_file_path.exists():
@@ -298,8 +360,11 @@ def read_debug_log_setting(data_file_path: Path) -> bool:
 
     Regolith `config.json` settings take precedence over the data file.
 
-    @param data_file_path Path to the JSON data file.
-    @return True when verbose logging is enabled.
+    Args:
+        data_file_path: Path to the JSON data file.
+
+    Returns:
+        True when verbose logging is enabled.
     """
     regolith_settings = load_regolith_settings()
     debug_log = regolith_settings.get("debugLog", regolith_settings.get("debug_log"))
@@ -324,9 +389,12 @@ def matches_any_pattern(path_value: str, patterns: set[str]) -> bool:
     A leading `$` makes the pattern root-relative to `BP/blocks`, so `$foo.json`
     only matches `BP/blocks/foo.json` and not nested copies.
 
-    @param path_value Normalized relative file path.
-    @param patterns Patterns loaded from the data file.
-    @return True when at least one pattern matches.
+    Args:
+        path_value: Normalized relative file path.
+        patterns: Patterns loaded from the data file.
+
+    Returns:
+        True when at least one pattern matches.
     """
     file_name = path_value.rsplit("/", 1)[-1]
 
@@ -348,10 +416,13 @@ def matches_any_pattern(path_value: str, patterns: set[str]) -> bool:
 def should_process_file(file_path: Path, blocks_dir: Path, filter_data: dict[str, set[str] | bool]) -> bool:
     """Determine whether a block file should be processed.
 
-    @param file_path Candidate block JSON path.
-    @param blocks_dir Root `BP/blocks` directory.
-    @param filter_data Loaded include/exclude rules.
-    @return True when the file should be scanned.
+    Args:
+        file_path: Candidate block JSON path.
+        blocks_dir: Root `BP/blocks` directory.
+        filter_data: Loaded include/exclude rules.
+
+    Returns:
+        True when the file should be scanned.
     """
     relative_path = file_path.relative_to(blocks_dir).as_posix().casefold()
 
@@ -370,8 +441,11 @@ def should_process_file(file_path: Path, blocks_dir: Path, filter_data: dict[str
 def get_json_files(directory: Path) -> list[Path]:
     """Recursively find JSON files inside a directory.
 
-    @param directory Root directory to scan.
-    @return Sorted list of JSON file paths.
+    Args:
+        directory: Root directory to scan.
+
+    Returns:
+        Sorted list of JSON file paths.
     """
     return sorted(directory.rglob("*.json"))
 
@@ -379,8 +453,11 @@ def get_json_files(directory: Path) -> list[Path]:
 def has_missing_map_color_targets(block_data: dict[str, Any]) -> bool:
     """Check whether a block root or any permutation still needs `minecraft:map_color`.
 
-    @param block_data Parsed block JSON.
-    @return True when at least one component set is still missing a map color.
+    Args:
+        block_data: Parsed block JSON.
+
+    Returns:
+        True when at least one component set is still missing a map color.
     """
     block_root = block_data.get("minecraft:block", {})
     components = block_root.get("components", {})
@@ -410,10 +487,15 @@ def get_blocks_without_map_color(
 ) -> list[tuple[Path, dict[str, Any]]]:
     """Find all BP block files still missing one or more `minecraft:map_color` components.
 
-    @param bp_dir Behavior pack root path.
-    @param filter_data File and directory include/exclude rules.
-    @return Matching block file paths and parsed JSON payloads.
-    @throws FileNotFoundError If the blocks directory is missing.
+    Args:
+        bp_dir: Behavior pack root path.
+        filter_data: File and directory include/exclude rules.
+
+    Returns:
+        Matching block file paths and parsed JSON payloads.
+
+    Raises:
+        FileNotFoundError: If the blocks directory is missing.
     """
     blocks_dir = bp_dir / "blocks"
     if not blocks_dir.exists():
@@ -446,8 +528,11 @@ def get_blocks_without_map_color(
 def extract_first_texture_string(value: Any) -> str | None:
     """Resolve the first texture string from nested texture declarations.
 
-    @param value Raw texture value from blocks.json or terrain_texture.json.
-    @return Texture string when found.
+    Args:
+        value: Raw texture value from blocks.json or terrain_texture.json.
+
+    Returns:
+        Texture string when found.
     """
     if isinstance(value, str):
         return value
@@ -477,8 +562,11 @@ def extract_first_texture_string(value: Any) -> str | None:
 def get_blocks_json(rp_dir: Path) -> dict[str, Any]:
     """Load `blocks.json` if present.
 
-    @param rp_dir Resource pack root path.
-    @return Parsed blocks.json object or an empty mapping.
+    Args:
+        rp_dir: Resource pack root path.
+
+    Returns:
+        Parsed blocks.json object or an empty mapping.
     """
     blocks_json_path = rp_dir / "blocks.json"
     if not blocks_json_path.exists():
@@ -489,9 +577,14 @@ def get_blocks_json(rp_dir: Path) -> dict[str, Any]:
 def get_terrain_texture(rp_dir: Path) -> dict[str, Any]:
     """Load `textures/terrain_texture.json`.
 
-    @param rp_dir Resource pack root path.
-    @return `texture_data` section from the terrain texture file.
-    @throws FileNotFoundError If the terrain texture file is missing.
+    Args:
+        rp_dir: Resource pack root path.
+
+    Returns:
+        `texture_data` section from the terrain texture file.
+
+    Raises:
+        FileNotFoundError: If the terrain texture file is missing.
     """
     terrain_texture_path = rp_dir / "textures" / "terrain_texture.json"
     if not terrain_texture_path.exists():
@@ -504,8 +597,11 @@ def get_terrain_texture(rp_dir: Path) -> dict[str, Any]:
 def get_texture_ids_from_components(components: dict[str, Any]) -> list[str]:
     """Resolve all unique texture identifiers from `minecraft:material_instances`.
 
-    @param components Block or permutation component dictionary.
-    @return Ordered texture identifier list.
+    Args:
+        components: Block or permutation component dictionary.
+
+    Returns:
+        Ordered texture identifier list.
     """
     material_instances = components.get("minecraft:material_instances")
     if not isinstance(material_instances, dict) or not material_instances:
@@ -548,12 +644,18 @@ def get_texture_ids(
 ) -> list[str]:
     """Resolve the texture identifiers for a component set.
 
-    @param block_data Parsed block JSON.
-    @param components Block or permutation component dictionary.
-    @param blocks_json Parsed RP blocks.json content.
-    @param allow_block_fallback When true, fall back to `blocks.json` if no material instances exist.
-    @return Ordered texture identifier list.
-    @throws KeyError If no texture mapping can be resolved.
+    Args:
+        block_data: Parsed block JSON.
+        components: Block or permutation component dictionary.
+        blocks_json: Parsed RP blocks.json content.
+        allow_block_fallback: When true, fall back to `blocks.json` if no material
+            instances exist.
+
+    Returns:
+        Ordered texture identifier list.
+
+    Raises:
+        KeyError: If no texture mapping can be resolved.
     """
     texture_ids = get_texture_ids_from_components(components)
     if texture_ids:
@@ -581,9 +683,12 @@ def get_texture_ids(
 def build_texture_file_path(rp_dir: Path, texture_path: str) -> Path:
     """Turn a terrain texture reference into a PNG file path.
 
-    @param rp_dir Resource pack root path.
-    @param texture_path Texture reference from RP metadata.
-    @return Absolute texture file path.
+    Args:
+        rp_dir: Resource pack root path.
+        texture_path: Texture reference from RP metadata.
+
+    Returns:
+        Absolute texture file path.
     """
     normalized_path = texture_path.replace("\\", "/")
     if not normalized_path.endswith(".png"):
@@ -598,12 +703,17 @@ def get_texture_file_path(
 ) -> Path:
     """Resolve a texture identifier into an existing PNG file path.
 
-    @param rp_dir Resource pack root path.
-    @param texture_id Texture identifier from materials or `blocks.json`.
-    @param terrain_texture Parsed terrain texture mapping.
-    @return Resolved texture PNG path.
-    @throws FileNotFoundError If the texture file does not exist.
-    @throws KeyError If the texture metadata cannot be resolved.
+    Args:
+        rp_dir: Resource pack root path.
+        texture_id: Texture identifier from materials or `blocks.json`.
+        terrain_texture: Parsed terrain texture mapping.
+
+    Returns:
+        Resolved texture PNG path.
+
+    Raises:
+        FileNotFoundError: If the texture file does not exist.
+        KeyError: If the texture metadata cannot be resolved.
     """
     if texture_id in terrain_texture:
         terrain_entry = terrain_texture[texture_id]
@@ -623,9 +733,14 @@ def get_texture_file_path(
 def get_target_color(texture: Image.Image) -> str:
     """Return the dominant non-transparent texture color as `#RRGGBB`.
 
-    @param texture Opened Pillow image.
-    @return Hex color string.
-    @throws ValueError If the texture is fully transparent.
+    Args:
+        texture: Opened Pillow image.
+
+    Returns:
+        Hex color string.
+
+    Raises:
+        ValueError: If the texture is fully transparent.
     """
     rgba_texture = texture.convert("RGBA")
     visible_pixels: list[tuple[int, int, int, int]] = []
@@ -644,6 +759,22 @@ def get_target_color(texture: Image.Image) -> str:
     return f"#{red:02X}{green:02X}{blue:02X}"
 
 
+def _compute_color(texture_path: Path) -> str:
+    """Open a texture file and return its dominant non-transparent color.
+
+    Args:
+        texture_path: Absolute path to the PNG texture file.
+
+    Returns:
+        Hex color string.
+
+    Raises:
+        ValueError: If the texture is fully transparent.
+    """
+    with Image.open(texture_path) as texture:
+        return get_target_color(texture)
+
+
 def resolve_map_color_from_components(
     rp_dir: Path,
     block_data: dict[str, Any],
@@ -652,17 +783,26 @@ def resolve_map_color_from_components(
     blocks_json: dict[str, Any],
     *,
     allow_block_fallback: bool,
+    color_cache: ColorCache | None = None,
 ) -> str:
     """Resolve a viable map color from a block root or permutation component set.
 
-    @param rp_dir Resource pack root path.
-    @param block_data Parsed block JSON.
-    @param components Block or permutation component dictionary.
-    @param terrain_texture Parsed terrain texture mapping.
-    @param blocks_json Parsed RP blocks.json content.
-    @param allow_block_fallback When true, fall back to `blocks.json` if no material instances exist.
-    @return Hex color value derived from the first viable texture.
-    @throws ValueError If no viable texture color can be resolved.
+    Args:
+        rp_dir: Resource pack root path.
+        block_data: Parsed block JSON.
+        components: Block or permutation component dictionary.
+        terrain_texture: Parsed terrain texture mapping.
+        blocks_json: Parsed RP blocks.json content.
+        allow_block_fallback: When true, fall back to `blocks.json` if no material
+            instances exist.
+        color_cache: Optional shared cache; avoids re-sampling textures used by
+            multiple blocks.
+
+    Returns:
+        Hex color value derived from the first viable texture.
+
+    Raises:
+        ValueError: If no viable texture color can be resolved.
     """
     texture_ids = get_texture_ids(
         block_data,
@@ -678,8 +818,9 @@ def resolve_map_color_from_components(
             texture_path = get_texture_file_path(rp_dir, texture_id, terrain_texture)
             log.status(f"Opening texture {texture_path}")
 
-            with Image.open(texture_path) as texture:
-                return get_target_color(texture)
+            if color_cache is not None:
+                return color_cache.get_or_compute(texture_path, lambda p=texture_path: _compute_color(p))
+            return _compute_color(texture_path)
         except (FileNotFoundError, KeyError, ValueError) as error:
             last_error = error
 
@@ -692,8 +833,9 @@ def resolve_map_color_from_components(
 def add_map_color_component(components: dict[str, Any], color_hex: str) -> None:
     """Insert `minecraft:map_color` into a component dictionary.
 
-    @param components Block root or permutation components.
-    @param color_hex Color value to write.
+    Args:
+        components: Block root or permutation components.
+        color_hex: Color value to write.
     """
     components["minecraft:map_color"] = color_hex
 
@@ -704,15 +846,21 @@ def apply_map_color(
     block_data: dict[str, Any],
     terrain_texture: dict[str, Any],
     blocks_json: dict[str, Any],
+    color_cache: ColorCache | None = None,
 ) -> None:
     """Resolve texture colors and apply them to a block root and its permutations.
 
-    @param rp_dir Resource pack root path.
-    @param file_path Path to the block JSON file.
-    @param block_data Parsed block JSON.
-    @param terrain_texture Parsed terrain texture mapping.
-    @param blocks_json Parsed blocks.json mapping.
-    @throws ValueError If no viable map color can be resolved for any target.
+    Args:
+        rp_dir: Resource pack root path.
+        file_path: Path to the block JSON file.
+        block_data: Parsed block JSON.
+        terrain_texture: Parsed terrain texture mapping.
+        blocks_json: Parsed blocks.json mapping.
+        color_cache: Optional shared cache; avoids re-sampling textures used by
+            multiple blocks.
+
+    Raises:
+        ValueError: If no viable map color can be resolved for any target.
     """
     block_id = get_block_id(block_data)
     block_root = block_data.setdefault("minecraft:block", {})
@@ -728,6 +876,7 @@ def apply_map_color(
                 terrain_texture,
                 blocks_json,
                 allow_block_fallback=True,
+                color_cache=color_cache,
             )
             add_map_color_component(components, root_map_color)
             update_count += 1
@@ -757,6 +906,7 @@ def apply_map_color(
                 terrain_texture,
                 blocks_json,
                 allow_block_fallback=False,
+                color_cache=color_cache,
             )
             add_map_color_component(permutation_components, permutation_map_color)
             update_count += 1
@@ -771,10 +921,42 @@ def apply_map_color(
     log.ok(f"Updated {block_id}: targets={update_count}")
 
 
+def _process_block(
+    rp_dir: Path,
+    file_path: Path,
+    block_data: dict[str, Any],
+    terrain_texture: dict[str, Any],
+    blocks_json: dict[str, Any],
+    color_cache: ColorCache,
+) -> bool:
+    """Process a single block file inside a worker thread.
+
+    Args:
+        rp_dir: Resource pack root path.
+        file_path: Path to the block JSON file.
+        block_data: Parsed block JSON.
+        terrain_texture: Parsed terrain texture mapping.
+        blocks_json: Parsed blocks.json mapping.
+        color_cache: Shared color cache for this filter run.
+
+    Returns:
+        True when the block was updated successfully, False when skipped.
+    """
+    try:
+        block_id = get_block_id(block_data)
+        log.info(f"Working with: {block_id}")
+        apply_map_color(rp_dir, file_path, block_data, terrain_texture, blocks_json, color_cache)
+        return True
+    except (FileNotFoundError, KeyError, ValueError) as error:
+        log.warn(f"Skipping {get_block_id(block_data)}: {error}")
+        return False
+
+
 def main() -> int:
     """Run the filter.
 
-    @return Exit code for the process.
+    Returns:
+        Exit code for the process.
     """
     bp_dir, rp_dir = get_regolith_directories()
     data_file_path = resolve_filter_data_path()
@@ -806,15 +988,21 @@ def main() -> int:
         log.summary("Finished: updated=0, skipped=0")
         return 0
 
+    color_cache = ColorCache()
+    max_workers = max(1, (os.cpu_count() or 1) - 1)
+    max_workers = min(max_workers, len(blocks_without_map_color))
+
     skipped_count = 0
-    for file_path, block_data in blocks_without_map_color:
-        try:
-            block_id = get_block_id(block_data)
-            log.info(f"Working with: {block_id}")
-            apply_map_color(rp_dir, file_path, block_data, terrain_texture, blocks_json)
-        except (FileNotFoundError, KeyError, ValueError) as error:
-            skipped_count += 1
-            log.warn(f"Skipping {get_block_id(block_data)}: {error}")
+    with ThreadPoolExecutor(max_workers=max_workers) as executor:
+        futures = {
+            executor.submit(
+                _process_block, rp_dir, fp, bd, terrain_texture, blocks_json, color_cache
+            ): bd
+            for fp, bd in blocks_without_map_color
+        }
+        for future in as_completed(futures):
+            if not future.result():
+                skipped_count += 1
 
     success_count = len(blocks_without_map_color) - skipped_count
     log.summary(f"Finished: updated={success_count}, skipped={skipped_count}")

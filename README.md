@@ -51,5 +51,7 @@ Notes:
 - uses the Regolith working `BP` and `RP` folders automatically
 - also reads pregenerated `data/block_map_color.json` when present
 - `include` and `exclude` support both file patterns and directory-style globs relative to `BP/blocks`
+- blocks are processed in parallel using a thread pool sized to `cpu_count - 1`
+- textures shared by multiple blocks are sampled only once via an in-memory color cache
 
 More filters can be added below as the library grows.
